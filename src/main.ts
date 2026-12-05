@@ -41,6 +41,8 @@ let planSig = ''; // trip snapshot the current plan was made from
 let tab: Tab = 'trip';
 let busy: { msg: string; ctrl: AbortController } | null = null;
 let pickOnMap = false;
+let locating = false;
+const MY_LOC = 'my-location';
 let sightFilter: string = 'all';
 const undoStack = new History();
 
@@ -59,6 +61,7 @@ const graphhopper = new GraphHopperEngine(
 const engine = (): Engine => (cfg.engine === 'graphhopper' ? graphhopper : valhalla);
 
 const mapView = new MapView($('#map'), cfg.stadiaKey);
+mapView.addLocateControl(() => locate(false));
 mapView.map.on('click', async (e) => {
   if (!pickOnMap) return;
   const p: LatLng = [e.latlng.lat, e.latlng.lng];
@@ -115,6 +118,49 @@ function addStop(s: Stop) {
 }
 function removeStop(id: string) {
   change((t) => (t.stops = t.stops.filter((s) => s.id !== id)));
+}
+
+/**
+ * Precise current position (GPS where available). With `asStart`, it becomes the trip's first stop,
+ * replacing an earlier "my location" start.
+ */
+function locate(asStart: boolean) {
+  if (!('geolocation' in navigator)) return toast("This browser can't share your location");
+  if (locating) return;
+  locating = true;
+  if (tab === 'trip') render();
+  toast('Finding your location…');
+  navigator.geolocation.getCurrentPosition(
+    async (pos) => {
+      const p: LatLng = [pos.coords.latitude, pos.coords.longitude];
+      const acc = Math.round(pos.coords.accuracy);
+      mapView.showMe(p, acc);
+      if (asStart) {
+        const place = await reverseGeocode(p, cfg.stadiaKey);
+        const name = `My location${place ? ` (${place})` : ''}`;
+        change((t) => {
+          const stop = { id: MY_LOC, name, lat: p[0], lng: p[1] };
+          t.stops = [stop, ...t.stops.filter((x) => x.id !== MY_LOC)];
+        }, false);
+      }
+      locating = false;
+      render();
+      const ft = Math.round(acc * 3.281);
+      toast(`${asStart ? 'Start set to your location' : 'Found you'} (accurate to ${ft < 1000 ? `${ft} ft` : `${(acc / 1609).toFixed(1)} mi`})`);
+    },
+    (err) => {
+      locating = false;
+      render();
+      toast(
+        err.code === err.PERMISSION_DENIED
+          ? 'Location is blocked. Allow it for this site in your browser settings, then try again.'
+          : err.code === err.TIMEOUT
+            ? "Couldn't get a precise fix in time. Try again, ideally outdoors or with Wi-Fi on."
+            : "Your location isn't available right now.",
+      );
+    },
+    { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 },
+  );
 }
 
 function setBusyMsg(m: string) {
@@ -219,6 +265,7 @@ function tripView(): string {
   <h2>Stops</h2>${stops}
   <div class="add"><input type="search" id="addInput" placeholder="Add a town, address or place" autocomplete="off" aria-label="Add a stop"><div class="drop" id="drop" hidden></div></div>
   <div class="row">
+    <button class="btn" id="useLoc" ${locating ? 'disabled' : ''}>${locating ? 'Locating…' : 'Use my location'}</button>
     <button class="btn ${pickOnMap ? 'on' : ''}" id="pickMap">${pickOnMap ? 'Click the map…' : 'Pick on map'}</button>
     <button class="btn" id="optimize" ${trip.stops.length < 4 ? 'disabled' : ''} title="Reorder the middle stops for the shortest trip">Optimize order</button>
     <button class="btn" id="reverse" ${trip.stops.length < 2 ? 'disabled' : ''}>Reverse</button>
@@ -498,6 +545,7 @@ const bind: Partial<Record<Tab, (v: HTMLElement) => void>> = {
       });
     v.querySelectorAll<HTMLButtonElement>('[data-rm]').forEach((b) => (b.onclick = () => removeStop(b.dataset.rm!)));
     bindSearch(v);
+    $('#useLoc', v).onclick = () => locate(true);
     $('#pickMap', v).onclick = () => {
       pickOnMap = !pickOnMap;
       showMapNote(pickOnMap ? 'Click the map to drop a stop' : '');

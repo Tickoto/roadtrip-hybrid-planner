@@ -163,6 +163,11 @@ details > summary { cursor: pointer; font-size: 14px; font-weight: 700; margin-t
 .pin-end { background: var(--accent); }
 .night { background: #111; color: #fff; font: 800 11px/20px Overpass, sans-serif; text-align: center; border-radius: 10px; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
 
+/* You-are-here */
+.me { width: 20px; height: 20px; border-radius: 50%; background: #1a73e8; border: 3px solid #fff; box-shadow: 0 0 0 2px rgba(26,115,232,.35), 0 2px 6px rgba(0,0,0,.35); }
+.locbtn { width: 34px; height: 34px; display: grid; place-items: center; background: #fff; color: #1a73e8; border: 0; cursor: pointer; padding: 0; }
+.locbtn:hover { background: #f2f2f2; }
+
 /* Onboarding */
 .onboard { position: absolute; inset: 0; z-index: 1100; overflow-y: auto; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(2px); }
 .onboard .box { width: min(520px, 100%); background: var(--card); border-radius: 14px; border: 1px solid var(--line); padding: 22px; box-shadow: 0 20px 50px rgba(0,0,0,.25); }

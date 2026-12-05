@@ -23,6 +23,7 @@ export class MapView {
   private marks = L.layerGroup();
   private poiLayer = L.layerGroup();
   private hi = L.layerGroup();
+  private me = L.layerGroup();
   private tiles: L.TileLayer;
 
   private dark = matchMedia('(prefers-color-scheme: dark)');
@@ -34,7 +35,7 @@ export class MapView {
     this.map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
     this.tiles = this.makeTiles().addTo(this.map);
     this.dark.addEventListener('change', () => this.resetTiles());
-    for (const g of [this.route, this.poiLayer, this.marks, this.hi]) g.addTo(this.map);
+    for (const g of [this.route, this.poiLayer, this.marks, this.hi, this.me]) g.addTo(this.map);
   }
 
   /** Stadia tiles when we have a key (road-atlas style by day, dark at night), else OpenStreetMap's own. */
@@ -148,6 +149,31 @@ export class MapView {
   fitTrack(tr: Track, i: number, j: number) {
     const s = sliceTrack(tr, i, j);
     if (s.pts.length > 1) this.map.fitBounds(L.latLngBounds(s.pts), { padding: [30, 30] });
+  }
+
+  /** Blue dot with an accuracy circle, like a phone's map app. */
+  showMe(p: LatLng, accuracyM: number, fly = true) {
+    this.me.clearLayers();
+    if (accuracyM > 30) L.circle(p, { radius: accuracyM, color: '#1a73e8', weight: 1, fillColor: '#1a73e8', fillOpacity: 0.12, interactive: false }).addTo(this.me);
+    L.marker(p, { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [20, 20], iconAnchor: [10, 10] }), title: 'You are here', keyboard: false }).addTo(this.me);
+    if (fly) this.map.setView(p, Math.max(this.map.getZoom(), accuracyM < 200 ? 14 : 11));
+  }
+
+  /** A small locate button in the map's top-left corner. */
+  addLocateControl(onClick: () => void) {
+    const C = L.Control.extend({
+      onAdd: () => {
+        const b = L.DomUtil.create('button', 'locbtn leaflet-bar');
+        b.type = 'button';
+        b.title = 'Show my location';
+        b.setAttribute('aria-label', 'Show my location');
+        b.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3" stroke="currentColor" stroke-width="2"/></svg>';
+        L.DomEvent.disableClickPropagation(b);
+        L.DomEvent.on(b, 'click', onClick);
+        return b;
+      },
+    });
+    new C({ position: 'topleft' }).addTo(this.map);
   }
 
   invalidate() {
