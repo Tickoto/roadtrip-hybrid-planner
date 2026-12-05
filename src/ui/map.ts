@@ -31,7 +31,7 @@ export class MapView {
     this.tiles = L.tileLayer(this.tileUrl(dark.matches), {
       maxZoom: 19,
       subdomains: 'abcd',
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a> · Routing <a href="https://openrouteservice.org">openrouteservice</a>',
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a> · Routing <a href="https://stadiamaps.com/">Stadia Maps</a> / <a href="https://www.graphhopper.com/">GraphHopper</a>',
     }).addTo(this.map);
     dark.addEventListener('change', (e) => this.tiles.setUrl(this.tileUrl(e.matches)));
     for (const g of [this.route, this.poiLayer, this.marks, this.hi]) g.addTo(this.map);

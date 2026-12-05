@@ -15,7 +15,7 @@ export interface Stop {
 export interface Settings {
   days: number; // 0 = no budget (just smart-route it)
   hoursPerDay: number;
-  tolerancePct: number; // freeway tolerance slider 0..100
+  avoidPct: number; // 0 = fastest, 100 = avoid freeways as hard as possible
   maxDetourMi: number;
   autoFill: boolean;
   interests: Interest[];
@@ -45,8 +45,4 @@ export interface Track {
   cls: RoadClass[]; // class of the segment starting at point i
   lbl: string[]; // road name of the segment starting at point i
   mode: PieceMode[];
-}
-
-export interface Router {
-  route(pts: LatLng[], avoidHighways: boolean): Promise<Track>;
 }

@@ -48,7 +48,14 @@ export function concatTracks(...parts: Track[]): Track {
       const gap = hav(last, p.pts[0]);
       dOff = dist(out) + gap;
       tOff = dur(out) + gap / (50 / 3.6);
-      if (gap < 1) start = 1;
+      if (gap < 1) {
+        // Shared joint: the segment leaving it belongs to the new part.
+        start = 1;
+        const L = out.pts.length - 1;
+        out.cls[L] = p.cls[0];
+        out.lbl[L] = p.lbl[0];
+        out.mode[L] = p.mode[0];
+      }
     }
     for (let k = start; k < p.pts.length; k++) {
       out.pts.push(p.pts[k]);

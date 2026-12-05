@@ -1,9 +1,10 @@
 import type { Settings, Trip } from './types';
+import { DEFAULT_CONFIG, type EngineConfig } from './api/engine';
 
 export const DEFAULT_SETTINGS: Settings = {
   days: 0,
   hoursPerDay: 6,
-  tolerancePct: 25,
+  avoidPct: 60,
   maxDetourMi: 40,
   autoFill: true,
   interests: ['historic', 'nature', 'americana', 'food'],
@@ -21,10 +22,10 @@ export const uid = () => Math.random().toString(36).slice(2, 10);
 export const newTrip = (): Trip => ({ id: uid(), name: 'My road trip', stops: [], legStyles: {}, settings: { ...DEFAULT_SETTINGS }, dismissed: [] });
 
 export function normalizeTrip(t: Trip): Trip {
-  return { ...newTrip(), ...t, settings: { ...DEFAULT_SETTINGS, ...(t.settings ?? {}) }, legStyles: t.legStyles ?? {}, dismissed: t.dismissed ?? [] };
+  return { ...newTrip(), ...t, settings: { ...DEFAULT_SETTINGS, ...(t.settings ?? {}) } as Settings, legStyles: t.legStyles ?? {}, dismissed: t.dismissed ?? [] };
 }
 
-const K = { key: 'rt-ors-key', cur: 'rt-current', saved: 'rt-saved' };
+const K = { cfg: 'rt-engine', cur: 'rt-current', saved: 'rt-saved' };
 
 function get<T>(k: string, fallback: T): T {
   try {
@@ -42,8 +43,8 @@ function set(k: string, v: unknown) {
   }
 }
 
-export const loadKey = () => get<string>(K.key, '');
-export const saveKey = (k: string) => set(K.key, k.trim());
+export const loadConfig = (): EngineConfig => ({ ...DEFAULT_CONFIG, ...get<Partial<EngineConfig>>(K.cfg, {}) });
+export const saveConfig = (c: EngineConfig) => set(K.cfg, c);
 export const loadCurrent = () => {
   const t = get<Trip | null>(K.cur, null);
   return t ? normalizeTrip(t) : null;

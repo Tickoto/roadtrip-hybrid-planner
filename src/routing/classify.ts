@@ -6,7 +6,7 @@ const INTERSTATE = /\b(I|Interstate|IH)[ -]?\d{1,3}\b/i;
 const US = /\b(US|U\.S\.)[ -]?(Highway |Hwy |Route |Rte )?\d{1,3}\b|United States Highway|U\.S\. Route/i;
 const STATE = /\b(SR|State Route|State Road|State Highway|State Hwy|Route|Highway|Hwy|Rte|[A-Z]{2})[ -]?\d{1,4}\b|Parkway|Trail\b|Pike\b/;
 
-/** Classify one road name. `motorway` = ORS waycategory says this is a motorway. */
+/** Classify one road name. `motorway` = the engine reports this segment as a motorway. */
 export function classifyName(name: string, motorway = false): RoadClass {
   const n = name || '';
   if (HISTORIC.test(n)) return 'historic';
@@ -71,39 +71,28 @@ export function characterShare(tr: Track): number {
   return total ? (t.historic + t.us) / total : 0;
 }
 
-interface OrsStep { distance: number; duration: number; name: string; way_points: [number, number] }
-interface OrsFeature {
-  geometry: { coordinates: [number, number][] };
-  properties: {
-    segments: { steps: OrsStep[] }[];
-    extras?: { waycategory?: { values: [number, number, number][] } };
-  };
-}
+export interface Step { a: number; b: number; time: number; name: string }
 
-/** Convert an ORS directions GeoJSON feature to a Track. */
-export function trackFromOrs(f: OrsFeature): Track {
-  const pts: LatLng[] = f.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+/**
+ * Build a Track from a polyline and turn-by-turn steps (point index ranges with durations).
+ * `motorway[k]` marks segment k as a freeway when the engine reports road classes directly.
+ */
+export function trackFromSteps(pts: LatLng[], steps: Step[], motorway?: boolean[]): Track {
   const n = pts.length;
   const segDur = new Array(Math.max(0, n - 1)).fill(0);
   const lbl: string[] = new Array(n).fill('');
-  const motor: boolean[] = new Array(n).fill(false);
-  for (const [a, b, v] of f.properties.extras?.waycategory?.values ?? []) {
-    if (v & 1) for (let k = a; k < b && k < n; k++) motor[k] = true;
-  }
-  for (const seg of f.properties.segments ?? []) {
-    for (const st of seg.steps ?? []) {
-      const [a, b] = st.way_points;
-      const name = st.name && st.name !== '-' ? st.name : '';
-      let len = 0;
-      for (let k = a; k < b; k++) len += hav(pts[k], pts[k + 1]);
-      for (let k = a; k < b; k++) {
-        lbl[k] = name;
-        const share = len > 0 ? hav(pts[k], pts[k + 1]) / len : 1 / (b - a);
-        segDur[k] += st.duration * share;
-      }
+  for (const st of steps) {
+    const a = Math.max(0, st.a);
+    const b = Math.min(n - 1, st.b);
+    if (b <= a) continue;
+    let len = 0;
+    for (let k = a; k < b; k++) len += hav(pts[k], pts[k + 1]);
+    for (let k = a; k < b; k++) {
+      lbl[k] = st.name;
+      segDur[k] += st.time * (len > 0 ? hav(pts[k], pts[k + 1]) / len : 1 / (b - a));
     }
   }
   if (n > 1) lbl[n - 1] = lbl[n - 2];
-  const cls = lbl.map((l, k) => classifyName(l, motor[k]));
+  const cls = lbl.map((l, k) => classifyName(l, !!motorway?.[k]));
   return buildTrack(pts, segDur, cls, lbl);
 }

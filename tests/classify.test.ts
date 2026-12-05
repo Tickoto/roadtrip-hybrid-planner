@@ -1,8 +1,9 @@
-import { classifyName, shieldsIn, trackFromOrs } from '../src/routing/classify';
+import { classifyName, shieldsIn, trackFromSteps } from '../src/routing/classify';
 
 describe('classifyName', () => {
   it.each([
     ['Stevenson Expressway, I 55', 'interstate'],
+    ['I-40', 'interstate'],
     ['Interstate 40', 'interstate'],
     ['US 66', 'us'],
     ['U.S. Route 50', 'us'],
@@ -29,21 +30,18 @@ describe('shieldsIn', () => {
   });
 });
 
-describe('trackFromOrs', () => {
-  it('spreads step durations over points and applies waycategory', () => {
-    const tr = trackFromOrs({
-      geometry: { coordinates: [[-88, 41], [-88, 41.01], [-88, 41.02], [-88, 41.03]] },
-      properties: {
-        segments: [{ steps: [
-          { distance: 2200, duration: 100, name: 'Main St', way_points: [0, 2] },
-          { distance: 1100, duration: 40, name: '-', way_points: [2, 3] },
-        ] }],
-        extras: { waycategory: { values: [[2, 3, 1]] } },
-      },
-    });
+describe('trackFromSteps', () => {
+  it('spreads step durations over points and applies motorway flags', () => {
+    const tr = trackFromSteps(
+      [[41, -88], [41.01, -88], [41.02, -88], [41.03, -88]],
+      [
+        { a: 0, b: 2, time: 100, name: 'Main St' },
+        { a: 2, b: 3, time: 40, name: '' },
+      ],
+      [false, false, true, false],
+    );
     expect(tr.t[2]).toBeCloseTo(100);
     expect(tr.t[3]).toBeCloseTo(140);
     expect(tr.cls.slice(0, 3)).toEqual(['local', 'local', 'interstate']);
-    expect(tr.pts[0]).toEqual([41, -88]);
   });
 });

@@ -1,7 +1,10 @@
 import './styles.css';
 import Sortable from 'sortablejs';
 import type { Interest, LatLng, LegStyle, Stop, Trip } from './types';
-import { OrsClient, OrsError, quotaUsed } from './api/ors';
+import { engineReady, quotaUsed, type Engine } from './api/engine';
+import { ValhallaEngine } from './api/valhalla';
+import { GraphHopperEngine } from './api/graphhopper';
+import { approxOrder, geocode, reverseGeocode } from './api/geocode';
 import { cacheClear } from './api/cache';
 import { wikiSummary } from './api/wiki';
 import { MapView, letter } from './ui/map';
@@ -10,13 +13,13 @@ import { routeSign, shieldRow } from './ui/shields';
 import { planTrip, type TripPlan } from './routing/planner';
 import { enrichItinerary, makeItinerary, dayTrack, type Itinerary } from './routing/itinerary';
 import { HISTORIC_ROUTES } from './routing/historic';
-import { topShields } from './routing/classify';
+import { freewayShare, topShields } from './routing/classify';
 import type { Poi } from './routing/pois';
 import { dist, dur, mixByClass } from './geo';
 import { VEHICLES, vehicleById } from './vehicles';
 import { energyCost, money } from './cost';
 import { decodeTrip, download, encodeTrip, gmapsLink, toGpx } from './export';
-import { DEMO_STOPS, History, loadCurrent, loadKey, loadSaved, newTrip, normalizeTrip, saveCurrent, saveKey, saveSaved, uid } from './state';
+import { DEMO_STOPS, History, loadConfig, loadCurrent, loadSaved, newTrip, normalizeTrip, saveConfig, saveCurrent, saveSaved, uid } from './state';
 
 type Tab = 'trip' | 'legs' | 'days' | 'sights' | 'export' | 'settings';
 
@@ -29,7 +32,8 @@ const INTERESTS: { id: Interest; label: string }[] = [
 const CAT_LABEL: Record<string, string> = { historic: 'Historic', nature: 'Nature', americana: 'Americana' };
 
 // ---------- state ----------
-let key = loadKey();
+let cfg = loadConfig();
+const ready = () => engineReady(cfg);
 let trip: Trip = loadCurrent() ?? newTrip();
 let plan: TripPlan | null = null;
 let itin: Itinerary | null = null;
@@ -40,12 +44,19 @@ let pickOnMap = false;
 let sightFilter: string = 'all';
 const undoStack = new History();
 
-const ors = new OrsClient({
-  getKey: () => key,
-  profile: () => vehicleById(trip.settings.vehicleId).profile,
-  hgv: () => vehicleById(trip.settings.vehicleId).hgv ?? null,
-  onStatus: (m) => setBusyMsg(m),
-});
+const valhalla = new ValhallaEngine(
+  () => cfg.stadiaKey,
+  () => {
+    const v = vehicleById(trip.settings.vehicleId);
+    return { costing: v.costing, truck: v.truck };
+  },
+  (m) => setBusyMsg(m),
+);
+const graphhopper = new GraphHopperEngine(
+  () => ({ url: cfg.ghUrl, key: cfg.ghKey, profile: cfg.ghProfile, curvy: cfg.ghCurvy && trip.settings.vehicleId === 'moto' }),
+  (m) => setBusyMsg(m),
+);
+const engine = (): Engine => (cfg.engine === 'graphhopper' ? graphhopper : valhalla);
 
 const mapView = new MapView($('#map'));
 mapView.map.on('click', async (e) => {
@@ -53,7 +64,7 @@ mapView.map.on('click', async (e) => {
   const p: LatLng = [e.latlng.lat, e.latlng.lng];
   pickOnMap = false;
   showMapNote('');
-  const name = (await ors.reverse(p)) ?? `Pin ${p[0].toFixed(3)}, ${p[1].toFixed(3)}`;
+  const name = (await reverseGeocode(p, cfg.stadiaKey)) ?? `Pin ${p[0].toFixed(3)}, ${p[1].toFixed(3)}`;
   addStop({ id: uid(), name, lat: p[0], lng: p[1] });
 });
 
@@ -117,10 +128,10 @@ function setBusyMsg(m: string) {
 
 // ---------- planning ----------
 async function runPlan() {
-  if (!key) {
+  if (!ready()) {
     tab = 'settings';
     render();
-    return toast('Add your OpenRouteService key first');
+    return toast(cfg.engine === 'valhalla' ? 'Add your free Stadia Maps key first' : 'Set up GraphHopper in Settings first');
   }
   if (trip.stops.length < 2) return toast('Add a start and a destination');
   busy?.ctrl.abort();
@@ -129,7 +140,7 @@ async function runPlan() {
   render();
   const snapshot = structuredClone(trip);
   try {
-    const p = await planTrip(snapshot, { router: ors, signal: ctrl.signal, onProgress: setBusyMsg });
+    const p = await planTrip(snapshot, { engine: engine(), signal: ctrl.signal, onProgress: setBusyMsg });
     plan = p;
     planSig = sig(snapshot);
     itin = makeItinerary(p, snapshot.settings);
@@ -149,7 +160,7 @@ async function runPlan() {
     busy = null;
     if ((e as Error).name === 'AbortError') toast('Planning cancelled');
     else {
-      const msg = e instanceof OrsError && e.code === 2004 ? 'That trip is longer than OpenRouteService allows in one leg (6,000 km). Add a stop in the middle.' : (e as Error).message;
+      const msg = (e as Error).message;
       toast(msg);
       console.error(e);
     }
@@ -178,8 +189,8 @@ function render() {
     b.innerHTML = `${b.dataset.tab![0].toUpperCase()}${b.dataset.tab!.slice(1)}${n ? `<span class="count">${n}</span>` : ''}`;
   });
   const kb = $('#keyBadge');
-  kb.textContent = key ? (innerWidth < 420 ? 'Key ✓' : 'API key ✓') : 'Add API key';
-  kb.classList.toggle('warn', !key);
+  kb.textContent = ready() ? (innerWidth < 420 ? 'Routing ✓' : cfg.engine === 'valhalla' ? 'Valhalla ✓' : 'GraphHopper ✓') : 'Set up routing';
+  kb.classList.toggle('warn', !ready());
   const view = $('#view');
   view.innerHTML = { trip: tripView, legs: legsView, days: daysView, sights: sightsView, export: exportView, settings: settingsView }[tab]();
   bind[tab]?.(view);
@@ -190,7 +201,7 @@ const slider = (id: string, label: string, val: string, min: number, max: number
   <div class="slider"><label class="lbl" for="${id}"><span>${label}</span><span class="val" id="${id}-v">${val}</span></label>
   <input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${v}"><div class="ends"><span>${lo}</span><span>${hi}</span></div></div>`;
 
-const tolText = (v: number) => (v === 0 ? 'Fastest: interstates' : v >= 100 ? 'Never take freeways' : `Backroads unless +${v}%`);
+const tolText = (v: number) => (v === 0 ? 'Off: fastest route' : v >= 100 ? 'Maximum' : `${v}%`);
 
 function tripView(): string {
   const s = trip.settings;
@@ -221,8 +232,8 @@ function tripView(): string {
   <label class="check"><input type="checkbox" id="autofill" ${s.autoFill ? 'checked' : ''}> Fill spare time with old highways and sights</label>
 
   <h2>Road character</h2>
-  ${slider('tol', 'Freeway tolerance', tolText(s.tolerancePct), 0, 100, 5, s.tolerancePct, 'Fastest', 'Avoid at any cost')}
-  <p class="hint">Each stretch of about 100 miles is tested. The interstate is only used where backroads would add more than this. Old US highways and historic roads get an extra 10% allowance.</p>
+  ${slider('tol', 'Avoid freeways', tolText(s.avoidPct), 0, 100, 5, s.avoidPct, 'Fastest', 'Avoid hard')}
+  <p class="hint">The whole leg is routed in one search with freeways made more "expensive", so the router itself keeps the interstate only where leaving it would cost a lot. With days set, this is eased automatically if needed to fit.</p>
   ${slider('det', 'Max distance off route for detours', `${s.maxDetourMi} mi`, 5, 150, 5, s.maxDetourMi, '5 mi', '150 mi')}
   <h2>Must-drive historic routes</h2>
   <div class="chips">${HISTORIC_ROUTES.map((r) => `<button class="chip" data-route="${r.id}" aria-pressed="${s.mustRoutes.includes(r.id)}" title="${esc(r.blurb)}">${routeSign(r.shield)}${esc(r.name)}</button>`).join('')}</div>
@@ -241,11 +252,11 @@ function tripView(): string {
       : `<label class="f">MPG<input type="number" id="mpg" min="3" max="80" value="${s.mpg}"></label>
          <label class="f">Fuel $/gal<input type="number" id="fprice" min="1" max="10" step="0.05" value="${s.fuelPrice}"></label>`
   }</div>
-  ${v.hgv ? `<p class="hint">Routed with OpenRouteService's heavy-vehicle profile (height ${v.hgv.height} m, ${v.hgv.weight} t, ${v.hgv.length} m), so low bridges and tight roads are avoided.</p>` : ''}
-  ${v.id === 'moto' ? `<p class="hint">Motorcycle: freeway tolerance is raised by 15% to favor twistier roads.</p>` : ''}
+  ${v.truck ? `<p class="hint">Routed as a large vehicle (height ${v.truck.height} m, ${v.truck.weight} t, ${v.truck.length} m), so low bridges and tight roads are avoided${cfg.engine === 'graphhopper' ? ` (GraphHopper profile "${esc(cfg.ghProfile)}" is used: pick a truck profile in Settings)` : ''}.</p>` : ''}
+  ${v.id === 'moto' ? `<p class="hint">Motorcycle: freeway avoidance is raised by 15%${cfg.engine === 'graphhopper' && cfg.ghCurvy ? ' and curvy roads are preferred' : ''}.</p>` : ''}
 
   <button class="primary ${stale() ? 'stale' : ''}" id="plan" ${busy ? 'disabled' : ''}>${plan ? (stale() ? 'Re-plan with changes' : 'Re-plan trip') : 'Plan my trip'}</button>
-  ${busy ? `<div class="progress"><span class="spin"></span><span class="msg">${esc(busy.msg)}</span><button class="linkbtn" id="cancel">Cancel</button></div><p class="hint q">${quotaUsed()} API calls today (free plan: 2,000)</p>` : ''}
+  ${busy ? `<div class="progress"><span class="spin"></span><span class="msg">${esc(busy.msg)}</span><button class="linkbtn" id="cancel">Cancel</button></div><p class="hint q">${quotaUsed()} routing calls today</p>` : ''}
   ${summaryCard()}`;
 }
 
@@ -285,10 +296,15 @@ function legsView(): string {
     ]
       .map(([v, l]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`)
       .join('');
-  return plan.legs
+  const ex = plan.explored.length
+    ? `<div class="card"><h3>Fitting your ${trip.settings.days} days</h3><p class="meta">The router tried these freeway-avoidance levels for the whole trip and kept the strongest that fits ${fmtDur(plan.budgetS ?? 0)} of driving:</p><ul class="list">${plan.explored
+        .map((e) => `<li><b class="dot c-${e.fits ? 'local' : 'us'}"></b><span>${Math.round((1 - e.highways) * 100)}% avoidance → ${fmtDur(e.driveS)}</span><span class="k">${e.fits ? (e.highways === plan!.highways ? 'used' : 'fits') : 'over budget'}</span></li>`)
+        .join('')}</ul></div>`
+    : '';
+  return ex + plan.legs
     .map((leg, n) => {
       const { t } = mixByClass(leg.track);
-      const tried = leg.chunks.filter((c) => c.alt || c.reason);
+      const fw = (tr: typeof leg.track) => Math.round(freewayShare(tr) * 100);
       return `<div class="card">
         <h3>${letter(n)} → ${letter(n + 1)} · ${esc(short(leg.from.name))} to ${esc(short(leg.to.name))}</h3>
         <p class="meta"><b>${fmtMi(dist(leg.track))}</b> · <b>${fmtDur(dur(leg.track))}</b> driving · fastest ${fmtDur(dur(leg.fastest))}</p>
@@ -297,15 +313,8 @@ function legsView(): string {
         ${mixBar(t)}
         ${leg.historic.map((h) => `<p class="note">${routeSign(HISTORIC_ROUTES.find((r) => r.id === h.id)?.shield ?? '')} <b>${esc(h.name)}</b> via ${esc(h.towns.length > 6 ? `${h.towns.slice(0, 3).join(', ')} … ${h.towns.slice(-2).join(', ')} (${h.towns.length} towns)` : h.towns.join(', '))}: ${h.addedS >= 0 ? '+' : ''}${fmtDur(Math.abs(h.addedS))}${h.auto ? ' (added to use spare time)' : ''}</p>`).join('')}
         ${leg.pois.length ? `<p class="note">Sight detours: ${leg.pois.map((p) => `<b>${esc(p.poi.name)}</b>`).join(', ')}</p>` : ''}
-        ${
-          tried.length > 1 || tried[0]?.alt
-            ? `<details ${n === 0 ? 'open' : ''}><summary>Stretch-by-stretch decisions (${tried.length})</summary>${leg.historic.length ? `<p class="hint">These were made before the historic route took over part of this leg.</p>` : ''}<ul class="chunks">${tried
-                .map(
-                  (c, k) => `<li><button data-chunk="${n}:${k}"><b class="dot c-${c.useAlt ? 'local' : 'interstate'}"></b><span>${esc(c.reason)}</span><span class="mi">${fmtMi(dist(c.fast))}${c.split ? ' · split' : ''}</span></button></li>`,
-                )
-                .join('')}</ul><p class="hint">Click a stretch to see it on the map: yellow is the fastest road, dashed is the backroad option.</p></details>`
-            : ''
-        }
+        <p class="meta">Freeway avoidance <b>${Math.round((1 - leg.highways) * 100)}%</b> · freeway share <b>${fw(leg.track)}%</b> (fastest route: ${fw(leg.fastest)}%)</p>
+        <div class="row"><button class="btn" data-compare="${n}">Compare with fastest route</button></div>
       </div>`;
     })
     .join('');
@@ -372,48 +381,73 @@ function exportView(): string {
 }
 
 function settingsView(): string {
-  return `<h2>OpenRouteService API key</h2>
-  <input type="password" id="key" value="${esc(key)}" placeholder="Paste your key" autocomplete="off" aria-label="OpenRouteService API key">
-  <div class="row"><button class="btn" id="saveKey">Save key</button><button class="btn" id="testKey" ${key ? '' : 'disabled'}>Test key</button></div>
-  <p class="hint">Stored only in this browser. Free keys allow 2,000 routes a day and 40 a minute; long trips take a minute or two to plan the first time, then they're cached.</p>
-  ${keySteps()}
-  <h2>Usage</h2><p class="hint">${quotaUsed()} OpenRouteService calls made from this browser today.</p>
+  const gh = cfg.engine === 'graphhopper';
+  return `<h2>Routing engine</h2>
+  <div class="chips"><button class="chip" data-engine="valhalla" aria-pressed="${!gh}">Valhalla (Stadia Maps)</button><button class="chip" data-engine="graphhopper" aria-pressed="${gh}">GraphHopper</button></div>
+  <p class="hint">${
+    gh
+      ? 'GraphHopper adds true historic-corridor preference (the route hugs old Route 66 rather than hopping between towns) and, for motorcycles, curvy-road preference. Use a paid key, or your own free server.'
+      : 'Valhalla routes each leg in one search with a graded freeway preference. Free for personal use with a Stadia Maps key.'
+  }</p>
+  ${
+    gh
+      ? `${ghSettings()}<h2>Stadia Maps key (optional)</h2><input type="password" id="stadiaKey" value="${esc(cfg.stadiaKey)}" placeholder="For better place search" autocomplete="off" aria-label="Stadia Maps API key"><p class="hint">Without it, place search uses Photon (free, no key).</p>`
+      : `<h2>Stadia Maps API key</h2><input type="password" id="stadiaKey" value="${esc(cfg.stadiaKey)}" placeholder="Paste your key" autocomplete="off" aria-label="Stadia Maps API key">${stadiaSteps()}`
+  }
+  <div class="row"><button class="btn on" id="saveCfg">Save</button><button class="btn" id="testCfg">Test routing</button></div>
+  <p class="hint">Keys are stored only in this browser and never go into share links.</p>
+  <h2>Usage</h2><p class="hint">${quotaUsed()} routing calls made from this browser today. Results are cached, so re-planning is cheap.</p>
   <div class="row"><button class="btn" id="clearCache">Clear route cache</button></div>
   <h2>How it works</h2>
   <ul class="list" style="display:block;font-size:14px;line-height:1.5">
     <li>1. The fastest route is found first. It is the minimum for your time budget.</li>
-    <li>2. It's cut into stretches of about 100 miles at interchanges. Each stretch is re-routed without freeways and kept if it costs less than your tolerance. Rejected stretches are split once and retried.</li>
-    <li>3. If that runs over your days × hours, the costliest backroad stretches go back to the interstate.</li>
-    <li>4. Spare time is spent on historic routes near the trip (Route 66, Lincoln Highway…), then on the best-rated sights.</li>
+    <li>2. Each leg is routed in one search with freeways made more expensive (your Avoid freeways setting), so the router keeps the interstate only where leaving it would cost a lot.</li>
+    <li>3. With days set, a few avoidance levels are tried for the whole trip and the strongest that fits is kept. One level everywhere puts the extra time where it buys the most backroad.</li>
+    <li>4. Spare time goes to historic routes near the trip (Route 66, Lincoln Highway…), then to the best-rated sights.</li>
     <li>5. Days are split evenly by driving time and snapped to real towns, with lodging and food nearby.</li>
   </ul>
-  <h2>Data</h2><p class="hint">Map data © OpenStreetMap contributors. Tiles © CARTO. Routing and geocoding by openrouteservice.org. Sights via the Overpass API and Wikipedia.</p>`;
+  <h2>Data</h2><p class="hint">Map data © OpenStreetMap contributors. Tiles © CARTO. Routing by Valhalla via Stadia Maps, or GraphHopper. Place search by Stadia Maps or Photon. Sights via the Overpass API and Wikipedia.</p>`;
 }
 
-const keySteps = () => `<ol>
-  <li>Create a free account at <a href="https://openrouteservice.org/dev/#/signup" target="_blank" rel="noopener">openrouteservice.org</a>.</li>
-  <li>In the dashboard, request a token (the free <b>Standard</b> plan).</li>
+const ghSettings = () => `<h2>GraphHopper server</h2>
+  <label class="f">Server URL<input type="text" id="ghUrl" value="${esc(cfg.ghUrl)}" placeholder="https://graphhopper.com/api/1 or http://localhost:8989"></label>
+  <label class="f" style="margin-top:10px">API key (hosted GraphHopper only)<input type="password" id="ghKey" value="${esc(cfg.ghKey)}" autocomplete="off"></label>
+  <label class="f" style="margin-top:10px">Profile<input type="text" id="ghProfile" value="${esc(cfg.ghProfile)}" placeholder="car"></label>
+  <label class="check"><input type="checkbox" id="ghCurvy" ${cfg.ghCurvy ? 'checked' : ''}> Prefer curvy roads on a motorcycle (needs the curvature value on your server)</label>
+  <p class="hint">Hosted: custom models need a paid plan with flexible mode. Self-hosted: run the open-source server with a US map file, a profile that allows custom models, and CORS enabled. See the README.</p>`;
+
+const stadiaSteps = () => `<ol>
+  <li>Create a free account at <a href="https://client.stadiamaps.com/signup/" target="_blank" rel="noopener">stadiamaps.com</a> (free for non-commercial use).</li>
+  <li>Create a property and an API key in the dashboard.</li>
   <li>Copy the key and paste it here.</li></ol>`;
 
 const noPlan = (msg: string) => `<div class="empty">${esc(msg)}</div><button class="primary" id="plan" ${busy || trip.stops.length < 2 ? 'disabled' : ''}>Plan my trip</button>`;
 
 function renderOnboard() {
   const box = $('#onboard');
-  if (key) {
+  if (ready()) {
     box.hidden = true;
     return;
   }
   box.hidden = false;
   box.innerHTML = `<div class="box"><h2>Plan road trips the old-highway way</h2>
-    <p class="hint" style="font-size:15px">Mix interstates, US highways and backroads, set your days, and let the planner fill spare time with Route 66, scenic byways and roadside sights. It runs on a free OpenRouteService key:</p>
-    ${keySteps()}
-    <input type="password" id="obKey" placeholder="Paste your OpenRouteService key" aria-label="OpenRouteService API key">
-    <div class="row"><button class="btn on" id="obSave">Save and start</button><button class="btn" id="obDemo">Load Chicago → Santa Monica demo</button></div></div>`;
+    <p class="hint" style="font-size:15px">Mix interstates, US highways and backroads, set your days, and let the planner fill spare time with Route 66, scenic byways and roadside sights. It runs on a free Stadia Maps key:</p>
+    ${stadiaSteps()}
+    <input type="password" id="obKey" placeholder="Paste your Stadia Maps key" aria-label="Stadia Maps API key">
+    <div class="row"><button class="btn on" id="obSave">Save and start</button><button class="btn" id="obDemo">Load Chicago → Santa Monica demo</button></div>
+    <p class="hint">Using GraphHopper instead? <button class="linkbtn" id="obGh">Set it up in Settings</button></p></div>`;
+  $('#obGh', box).onclick = () => {
+    cfg = { ...cfg, engine: 'graphhopper' };
+    saveConfig(cfg);
+    tab = 'settings';
+    box.hidden = true;
+    render();
+  };
   $('#obSave', box).onclick = () => {
     const v = ($('#obKey', box) as HTMLInputElement).value.trim();
     if (!v) return toast('Paste the key first');
-    key = v;
-    saveKey(v);
+    cfg = { ...cfg, engine: 'valhalla', stadiaKey: v };
+    saveConfig(cfg);
     render();
     toast('Key saved');
   };
@@ -428,7 +462,7 @@ function loadDemo() {
     t.settings.hoursPerDay = 6;
   });
   mapView.fit([], trip.stops);
-  toast(key ? 'Demo loaded: press Plan my trip' : 'Demo loaded: add your key to plan it');
+  toast(ready() ? 'Demo loaded: press Plan my trip' : 'Demo loaded: add your key to plan it');
 }
 
 async function openSight(p: Poi) {
@@ -470,9 +504,10 @@ const bind: Partial<Record<Tab, (v: HTMLElement) => void>> = {
     };
     $('#reverse', v).onclick = () => change((t) => t.stops.reverse());
     $('#optimize', v).onclick = async () => {
-      if (!key) return toast('Add your API key first');
       try {
-        const order = await ors.optimizeOrder(trip.stops.map((s) => [s.lat, s.lng]));
+        const pts = trip.stops.map((s): LatLng => [s.lat, s.lng]);
+        const e = engine();
+        const order = e.optimizeOrder && ready() ? await e.optimizeOrder(pts) : approxOrder(pts);
         change((t) => (t.stops = order.map((i) => t.stops[i])));
         toast('Stops reordered for the shortest trip');
       } catch (e) {
@@ -493,7 +528,7 @@ const bind: Partial<Record<Tab, (v: HTMLElement) => void>> = {
     ($('#autofill', v) as HTMLInputElement).onchange = (e) => change((t) => (t.settings.autoFill = (e.target as HTMLInputElement).checked));
     const tol = $('#tol', v) as HTMLInputElement;
     tol.oninput = () => ($('#tol-v', v).textContent = tolText(Number(tol.value)));
-    tol.onchange = () => change((t) => (t.settings.tolerancePct = Number(tol.value)));
+    tol.onchange = () => change((t) => (t.settings.avoidPct = Number(tol.value)));
     const det = $('#det', v) as HTMLInputElement;
     det.oninput = () => ($('#det-v', v).textContent = `${det.value} mi`);
     det.onchange = () => change((t) => (t.settings.maxDetourMi = Number(det.value)));
@@ -536,13 +571,13 @@ const bind: Partial<Record<Tab, (v: HTMLElement) => void>> = {
           runPlan();
         }),
     );
-    v.querySelectorAll<HTMLButtonElement>('[data-chunk]').forEach(
+    v.querySelectorAll<HTMLButtonElement>('[data-compare]').forEach(
       (b) =>
         (b.onclick = () => {
-          const [n, k] = b.dataset.chunk!.split(':').map(Number);
-          const leg = plan!.legs[n];
-          const c = leg.chunks.filter((x) => x.alt || x.reason)[k];
-          mapView.highlight(c.fast, c.alt);
+          const leg = plan!.legs[Number(b.dataset.compare)];
+          mapView.highlight(leg.track, leg.fastest);
+          showMapNote('Yellow: your route · dashed: fastest route');
+          setTimeout(() => showMapNote(''), 5000);
         }),
     );
   },
@@ -644,16 +679,38 @@ const bind: Partial<Record<Tab, (v: HTMLElement) => void>> = {
     );
   },
   settings(v) {
-    $('#saveKey', v).onclick = () => {
-      key = ($('#key', v) as HTMLInputElement).value.trim();
-      saveKey(key);
-      render();
-      toast(key ? 'Key saved' : 'Key removed');
+    const val = (id: string) => (v.querySelector<HTMLInputElement>(`#${id}`)?.value ?? '').trim();
+    const readForm = () => {
+      const has = (id: string) => !!v.querySelector(`#${id}`);
+      cfg = {
+        ...cfg,
+        stadiaKey: has('stadiaKey') ? val('stadiaKey') : cfg.stadiaKey,
+        ghUrl: has('ghUrl') ? val('ghUrl') || cfg.ghUrl : cfg.ghUrl,
+        ghKey: has('ghKey') ? val('ghKey') : cfg.ghKey,
+        ghProfile: has('ghProfile') ? val('ghProfile') || 'car' : cfg.ghProfile,
+        ghCurvy: v.querySelector<HTMLInputElement>('#ghCurvy')?.checked ?? cfg.ghCurvy,
+      };
+      saveConfig(cfg);
     };
-    $('#testKey', v).onclick = async () => {
+    v.querySelectorAll<HTMLButtonElement>('[data-engine]').forEach(
+      (b) =>
+        (b.onclick = () => {
+          readForm();
+          cfg = { ...cfg, engine: b.dataset.engine as 'valhalla' | 'graphhopper' };
+          saveConfig(cfg);
+          render();
+        }),
+    );
+    $('#saveCfg', v).onclick = () => {
+      readForm();
+      render();
+      toast(ready() ? 'Routing settings saved' : 'Saved, but routing still needs a key or server URL');
+    };
+    $('#testCfg', v).onclick = async () => {
+      readForm();
       try {
-        await ors.route([[41.88, -87.63], [41.5, -88.1]], false);
-        toast('Key works');
+        await engine().route({ pts: [[41.88, -87.63], [41.53, -88.08]], highways: 0.5 });
+        toast(`${engine().label} works`);
       } catch (e) {
         toast((e as Error).message);
       }
@@ -709,15 +766,10 @@ function bindSearch(v: HTMLElement) {
   };
   input.oninput = () => {
     clearTimeout(timer);
-    if (!key) {
-      results = [];
-      show();
-      return toast('Add your API key in Settings to search places');
-    }
     timer = window.setTimeout(async () => {
       const my = ++seq;
       try {
-        const r = await ors.geocode(input.value);
+        const r = await geocode(input.value, cfg.stadiaKey);
         if (my !== seq) return;
         results = r;
         sel = r.length ? 0 : -1;

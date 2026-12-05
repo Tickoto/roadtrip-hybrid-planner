@@ -1,4 +1,5 @@
-import type { LatLng, RoadClass, Router, Track } from '../src/types';
+import type { LatLng, RoadClass, Track } from '../src/types';
+import type { Engine, RouteReq } from '../src/api/engine';
 import { buildTrack, hav } from '../src/geo';
 
 /** Straight-line track between points, densified every ~2 km, at a fixed speed. */
@@ -15,17 +16,28 @@ export function lineTrack(pts: LatLng[], kmh: number, cls: RoadClass, lbl: strin
 }
 
 /**
- * Fast routes are interstate at 110 km/h; avoid-highway routes run at `slowKmh(midpoint)` on US 66.
+ * A fake engine where the freeway preference h sets the share of each route on the interstate
+ * (110 km/h); the rest runs on US 66 at `slowKmh`. Time therefore falls steadily as h rises.
  */
-export function mockRouter(slowKmh: (mid: LatLng) => number = () => 85): Router & { calls: number } {
-  const r = {
-    calls: 0,
-    async route(pts: LatLng[], avoid: boolean) {
-      r.calls++;
-      if (!avoid) return lineTrack(pts, 110, 'interstate', 'I 55');
-      const mid: LatLng = [(pts[0][0] + pts[pts.length - 1][0]) / 2, (pts[0][1] + pts[pts.length - 1][1]) / 2];
-      return lineTrack(pts, slowKmh(mid), 'us', 'US 66');
+export function mockEngine(slowKmh = 80, extra: Partial<Engine> = {}): Engine & { calls: RouteReq[] } {
+  const e = {
+    id: 'valhalla' as const,
+    label: 'Mock',
+    maxLocations: 20,
+    supportsCorridors: false,
+    calls: [] as RouteReq[],
+    async route(req: RouteReq) {
+      e.calls.push(req);
+      const h = Math.max(0, Math.min(1, req.highways));
+      const tr = lineTrack(req.pts, 1 / (h / 110 + (1 - h) / slowKmh), 'us', 'US 66');
+      const cut = Math.round(tr.pts.length * h);
+      for (let k = 0; k < cut; k++) {
+        tr.cls[k] = 'interstate';
+        tr.lbl[k] = 'I 40';
+      }
+      return tr;
     },
+    ...extra,
   };
-  return r;
+  return e;
 }
