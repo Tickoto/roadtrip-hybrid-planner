@@ -1,5 +1,9 @@
 import { vi } from 'vitest';
-import { fitBudget, markCorridor, planTrip, routeVia } from '../src/routing/planner';
+import { markCorridor, planTrip, routeLong, routeVia } from '../src/routing/planner';
+import { lambdaForPct } from '../src/routing/braid';
+import { freewayShare } from '../src/routing/classify';
+import { RouteError } from '../src/api/engine';
+import { vehicleById } from '../src/vehicles';
 import { newTrip } from '../src/state';
 import { lineTrack, mockEngine } from './mock';
 import type { LatLng, Trip } from '../src/types';
@@ -12,7 +16,7 @@ const sights = {
 };
 
 beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => sights })));
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => sights, text: async () => JSON.stringify(sights) })));
 });
 
 // Chicago → Santa Monica along the I-55/I-44/I-40 corridor.
@@ -40,18 +44,18 @@ const corridorEngine = (slow = 80) => {
   return e;
 };
 
-describe('fitBudget', () => {
-  const evaluate = async (h: number) => 100 - 50 * h; // 100 s at h=0, 50 s at h=1
-  it('keeps the wanted preference when it fits', async () => {
-    const r = await fitBudget(evaluate, 0.2, 95);
-    expect(r.highways).toBe(0.2);
-    expect(r.explored).toHaveLength(1);
-  });
-  it('bisects towards the most avoidance that fits', async () => {
-    const r = await fitBudget(evaluate, 0, 70); // exact answer h = 0.6
-    expect(r.highways).toBeGreaterThanOrEqual(0.6);
-    expect(r.highways).toBeLessThan(0.7);
-    expect(r.explored.every((e) => e.fits === e.driveS <= 70)).toBe(true);
+describe('routeLong', () => {
+  it('splits a leg the service says is too long', async () => {
+    const e = mockEngine();
+    const inner = e.route.bind(e);
+    e.route = async (req) => {
+      if (Math.abs(req.pts[0][1] - req.pts[1][1]) > 12) throw new RouteError('too far', 400, 'too-long');
+      return inner(req);
+    };
+    const tr = await routeLong(e, [40, -100], [40, -80], 1);
+    expect(tr.pts[0]).toEqual([40, -100]);
+    expect(tr.pts.at(-1)).toEqual([40, -80]);
+    expect(e.calls.filter((c) => Math.abs(c.pts[0][1] - c.pts[1][1]) <= 12)).toHaveLength(2);
   });
 });
 
@@ -59,7 +63,7 @@ describe('routeVia', () => {
   it('splits long via lists by the engine location limit', async () => {
     const e = mockEngine(80, { maxLocations: 5 });
     const via: LatLng[] = Array.from({ length: 12 }, (_, k) => [41 - k * 0.2, -88 - k * 0.3]);
-    const tr = await routeVia(e, via, 0.2);
+    const tr = await routeVia(e, via, 1);
     expect(e.calls.map((c) => c.pts.length)).toEqual([5, 5, 4]);
     expect(e.calls.every((c) => c.through)).toBe(true);
     expect(tr.pts[0]).toEqual(via[0]);
@@ -79,24 +83,54 @@ describe('markCorridor', () => {
 });
 
 describe('planTrip', () => {
-  it('routes each leg once with the wanted freeway preference when there is no budget', async () => {
+  const avoid = (t: Trip) => lambdaForPct(t.settings.avoidPct + vehicleById(t.settings.vehicleId).avoidBias);
+
+  it('mixes freeway and backroad stretches from several routes when there is no budget', async () => {
     const e = corridorEngine();
-    const p = await planTrip(trip(0), { engine: e });
-    expect(e.calls.map((c) => c.highways)).toEqual([1, 0.4]);
-    expect(p.legs[0].highways).toBe(0.4);
-    expect(p.legs[0].historic).toHaveLength(0);
+    const t = trip(0);
+    const p = await planTrip(t, { engine: e });
+    // Fastest first, then one route per avoid level, then local refinements (if any).
+    expect(e.calls.slice(0, 4).map((c) => c.highways)).toEqual([1, 0.6, 0.3, 0]);
+    const leg = p.legs[0];
+    expect(leg.alternatives).toBeGreaterThanOrEqual(4);
+    expect(leg.junctions).toBeGreaterThan(4);
+    expect(p.tolerance).toBeCloseTo(avoid(t));
+    const share = freewayShare(leg.track);
+    expect(share).toBeGreaterThan(0.05); // still a hybrid…
+    expect(share).toBeLessThan(freewayShare(leg.fastest) - 0.2); // …with real backroads
+    expect(leg.track.cls).toContain('interstate');
+    expect(leg.track.cls).toContain('us');
+    expect(leg.historic).toHaveLength(0);
     expect(p.pois.map((x) => x.name)).toContain('Cadillac Ranch');
   });
 
-  it('eases avoidance to fit a tight budget and reports what it tried', async () => {
-    const e = corridorEngine(60);
-    const t = trip(6); // 36 h: fastest ≈ 31 h, full avoidance ≈ 48 h
+  it('only takes backroads that cost less than the tolerance', async () => {
+    // Backroads at 40 km/h are 175% slower than the 110 km/h freeway: never worth it at +60%.
+    const p = await planTrip(trip(0), { engine: corridorEngine(40) });
+    expect(freewayShare(p.legs[0].track)).toBeGreaterThan(0.99);
+    const all = trip(0);
+    all.settings.avoidPct = 100;
+    const q = await planTrip(all, { engine: corridorEngine(40) });
+    expect(freewayShare(q.legs[0].track)).toBeLessThan(0.1);
+  });
+
+  it('eases the tolerance locally to fit a budget and reports what it tried', async () => {
+    const t = trip(0);
     t.settings.autoFill = false;
+    t.settings.avoidPct = 100;
+    const free = await planTrip(t, { engine: corridorEngine(60) });
+    t.settings.days = 1;
+    t.settings.hoursPerDay = Math.ceil(((free.fastestS + free.driveS) / 2 / 3600) * 10) / 10; // halfway
+    const e = corridorEngine(60);
     const p = await planTrip(t, { engine: e });
-    expect(p.highways).toBeGreaterThan(p.wantedHighways);
+    expect(p.tolerance).toBeLessThan(p.wantedTolerance);
     expect(p.driveS).toBeLessThanOrEqual(p.budgetS!);
-    expect(p.explored.length).toBeGreaterThan(1);
+    expect(p.driveS).toBeGreaterThan(p.fastestS);
+    expect(p.explored.some((x) => x.used)).toBe(true);
+    expect(p.explored.some((x) => !x.fits)).toBe(true);
     expect(p.notes.join(' ')).toMatch(/eased/);
+    // Fitting is local: no more requests than planning without a budget.
+    expect(e.calls.length).toBeLessThanOrEqual(free.legs.reduce((a, l) => a + l.alternatives, 0) + 1);
   });
 
   it('fills a generous budget with Route 66 through its towns', async () => {
@@ -119,17 +153,24 @@ describe('planTrip', () => {
   });
 
   it('falls back to the fastest route and warns when the budget is too tight', async () => {
-    const p = await planTrip(trip(2), { engine: corridorEngine() });
+    const e = corridorEngine();
+    const p = await planTrip(trip(2), { engine: e });
     expect(p.warnings[0]).toMatch(/fastest route needs/);
     expect(p.driveS).toBeCloseTo(p.fastestS, 0);
+    expect(e.calls.filter((c) => c.highways < 1)).toHaveLength(0);
   });
 
   it('honours per-leg styles', async () => {
     const t = trip(0);
     t.legStyles['a>b'] = 'backroads';
-    const e = corridorEngine();
-    const p = await planTrip(t, { engine: e });
+    const p = await planTrip(t, { engine: corridorEngine() });
     expect(p.legs[0].highways).toBe(0);
+    expect(freewayShare(p.legs[0].track)).toBeLessThan(0.05);
+    t.legStyles['a>b'] = 'interstate';
+    const e = corridorEngine();
+    const q = await planTrip(t, { engine: e });
+    expect(e.calls.map((c) => c.highways)).toEqual([1]);
+    expect(q.legs[0].track).toBe(q.legs[0].fastest);
   });
 
   it('can be cancelled', async () => {

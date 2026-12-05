@@ -15,9 +15,18 @@ export function lineTrack(pts: LatLng[], kmh: number, cls: RoadClass, lbl: strin
   return buildTrack(dense, segDur, dense.map(() => cls), dense.map(() => lbl));
 }
 
+/** Deterministic per-block value in [0, 1). */
+const blockU = (b: number) => {
+  const x = Math.sin(b * 12.9898 + 4.1) * 43758.5453;
+  return x - Math.floor(x);
+};
+
 /**
- * A fake engine where the freeway preference h sets the share of each route on the interstate
- * (110 km/h); the rest runs on US 66 at `slowKmh`. Time therefore falls steadily as h rises.
+ * A fake engine shaped like a real one. Routes follow the straight line between the points,
+ * cut into ~100 km blocks. With freeway preference h, a block stays on the interstate (110 km/h)
+ * unless blockU(block) < 1 − h; then it bows 3–50 km north (fixed per block) on US 66 at `slowKmh`, rejoining the
+ * interstate at the block's ends. So different h give different routes that share road, as real
+ * alternatives do, and lower h means more (nested) backroad blocks.
  */
 export function mockEngine(slowKmh = 80, extra: Partial<Engine> = {}): Engine & { calls: RouteReq[] } {
   const e = {
@@ -25,17 +34,30 @@ export function mockEngine(slowKmh = 80, extra: Partial<Engine> = {}): Engine & 
     label: 'Mock',
     maxLocations: 20,
     supportsCorridors: false,
+    avoidLevels: [0.6, 0.3, 0],
     calls: [] as RouteReq[],
     async route(req: RouteReq) {
       e.calls.push(req);
       const h = Math.max(0, Math.min(1, req.highways));
-      const tr = lineTrack(req.pts, 1 / (h / 110 + (1 - h) / slowKmh), 'us', 'US 66');
-      const cut = Math.round(tr.pts.length * h);
-      for (let k = 0; k < cut; k++) {
-        tr.cls[k] = 'interstate';
-        tr.lbl[k] = 'I 40';
+      const base = lineTrack(req.pts, 110, 'interstate', 'I 40');
+      const BLOCK = 100_000;
+      const pts: LatLng[] = [];
+      const segDur: number[] = [];
+      const cls: RoadClass[] = [];
+      const lbl: string[] = [];
+      for (let k = 0; k < base.pts.length; k++) {
+        // Blocks are anchored to absolute position so overlapping requests agree.
+        const [la, ln] = base.pts[k];
+        const along = ln * 85_000; // east-west metres, roughly
+        const b = Math.floor(along / BLOCK);
+        const f = along / BLOCK - b;
+        const back = blockU(b) < 1 - h;
+        pts.push(back ? [la + (0.03 + 0.4 * blockU(b + 1000)) * Math.sin(Math.PI * f), ln] : [la, ln]);
+        cls.push(back ? 'us' : 'interstate');
+        lbl.push(back ? 'US 66' : 'I 40');
       }
-      return tr;
+      for (let k = 1; k < pts.length; k++) segDur.push(hav(pts[k - 1], pts[k]) / ((cls[k - 1] === 'interstate' ? 110 : slowKmh) / 3.6));
+      return buildTrack(pts, segDur, cls, lbl);
     },
     ...extra,
   };

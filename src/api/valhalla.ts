@@ -48,6 +48,9 @@ export class ValhallaEngine implements Engine {
   label = 'Valhalla (Stadia Maps)';
   maxLocations = 20;
   supportsCorridors = false;
+  // use_highways is nearly all-or-nothing: ≥0.38 keeps the freeway, ≤0.23 drops it entirely. The
+  // levels in between give partial mixes whose exact split depends on the route.
+  avoidLevels = [0.36, 0.3, 0.2];
   private throttle = new Throttle(250);
 
   constructor(private key: () => string, private vehicle: () => ValhallaVehicle, private onStatus?: (m: string) => void) {}
@@ -70,7 +73,7 @@ export class ValhallaEngine implements Engine {
     if (!res.ok) {
       if (res.status === 401 || res.status === 403) throw new RouteError('Stadia Maps rejected the API key. Check it in Settings.', res.status);
       const msg = String(json?.error ?? res.statusText ?? 'Routing failed');
-      if (/distance/i.test(msg)) throw new RouteError('That leg is longer than the routing service allows. Add a stop in between.', res.status);
+      if (/distance/i.test(msg)) throw new RouteError('That leg is longer than the routing service allows. Add a stop in between.', res.status, 'too-long');
       throw new RouteError(msg, res.status);
     }
     return json;

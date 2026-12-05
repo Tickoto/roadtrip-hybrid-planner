@@ -1,13 +1,15 @@
 import type { LatLng, LegStyle, Stop, Track, Trip } from '../types';
 import { concatTracks, dur, hav, indexAtDist, nearestIndex, spliceTrack, withMode } from '../geo';
-import type { Engine } from '../api/engine';
+import { RouteError, type Engine } from '../api/engine';
+import { Braid, fitLambda, lambdaForPct, sliceByDist, type BraidPath } from './braid';
+import { freewayShare } from './classify';
 import { findCandidate, HISTORIC_ROUTES, routeById, type HistoricCandidate } from './historic';
 import { fetchPois, type Poi } from './pois';
 import { vehicleById } from '../vehicles';
 
 export interface AppliedHistoric { id: string; name: string; towns: string[]; addedS: number; auto: boolean }
 export interface AppliedPoi { poi: Poi; addedS: number; dwellS: number }
-export interface Explored { highways: number; driveS: number; fits: boolean }
+export interface Explored { tolerance: number; driveS: number; freewayS: number; fits: boolean; used: boolean }
 
 export interface LegPlan {
   key: string;
@@ -16,7 +18,9 @@ export interface LegPlan {
   style: LegStyle;
   fastest: Track;
   track: Track;
-  highways: number; // freeway preference used for this leg (0 avoid … 1 fastest)
+  highways: number; // freeway preference for side trips on this leg (0 avoid … 1 fastest)
+  alternatives: number; // routes in this leg's braid
+  junctions: number; // places where they meet
   historic: AppliedHistoric[];
   pois: AppliedPoi[];
 }
@@ -28,12 +32,13 @@ export interface TripPlan {
   driveS: number;
   dwellS: number;
   budgetS: number | null;
-  highways: number; // trip-wide freeway preference after fitting the budget
-  wantedHighways: number; // what the slider asked for
+  tolerance: number; // λ used: backroads accepted when at most this fraction slower than the freeway they replace
+  wantedTolerance: number; // what the slider asked for
   explored: Explored[];
   warnings: string[];
   notes: string[];
   pois: Poi[];
+  sightsNote: string;
 }
 
 export interface PlanCtx {
@@ -49,13 +54,6 @@ const HIST_HIGHWAYS = 0.15;
 const check = (sig?: AbortSignal) => {
   if (sig?.aborted) throw new DOMException('Cancelled', 'AbortError');
 };
-
-/** Freeway preference for a leg given the trip-wide value. */
-export function legHighways(style: LegStyle, trip: number): number {
-  if (style === 'interstate') return 1;
-  if (style === 'backroads') return 0;
-  return trip;
-}
 
 /** Points flagged as freeway/backroad by road class, for map styling. */
 export const modeByClass = (tr: Track): Track => ({ ...tr, mode: tr.cls.map((c) => (c === 'interstate' ? 'freeway' : 'backroads')) });
@@ -104,35 +102,46 @@ export function markCorridor(tr: Track, line: LatLng[], halfW = 12_000): Track {
   return { ...tr, cls, mode };
 }
 
-/**
- * Find the most freeway-avoiding preference whose total time fits the budget.
- * `evaluate(h)` returns total seconds for preference h; time falls as h rises towards 1.
- */
-export async function fitBudget(
-  evaluate: (h: number) => Promise<number>,
-  wanted: number,
-  budgetS: number,
-  steps = 4,
-): Promise<{ highways: number; explored: Explored[] }> {
-  const explored: Explored[] = [];
-  const probe = async (h: number) => {
-    const t = await evaluate(h);
-    explored.push({ highways: h, driveS: t, fits: t <= budgetS });
-    return t;
-  };
-  if ((await probe(wanted)) <= budgetS) return { highways: wanted, explored };
-  let lo = wanted;
-  let hi = 1;
-  let best = 1;
-  for (let k = 0; k < steps; k++) {
-    const mid = Math.round(((lo + hi) / 2) * 100) / 100;
-    if (mid <= lo || mid >= hi) break;
-    if ((await probe(mid)) <= budgetS) {
-      hi = mid;
-      best = mid;
-    } else lo = mid;
+/** Great-circle-ish midpoint, good enough to split a long leg. */
+const mid = (a: LatLng, b: LatLng): LatLng => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+
+/** Route a→b, splitting the request in two when the service says the leg is too long. */
+export async function routeLong(engine: Engine, a: LatLng, b: LatLng, highways: number, depth = 0): Promise<Track> {
+  try {
+    return await engine.route({ pts: [a, b], highways });
+  } catch (e) {
+    if (!(e instanceof RouteError && e.code === 'too-long') || depth >= 3) throw e;
+    const m = mid(a, b);
+    return concatTracks(await routeLong(engine, a, m, highways, depth + 1), await routeLong(engine, m, b, highways, depth + 1));
   }
-  return { highways: best, explored };
+}
+
+const REFINE_MIN_M = 50_000; // freeway stretches shorter than this aren't worth a request
+const REFINE_CHUNK_M = 140_000;
+const MAX_REFINE_REQUESTS = 24;
+
+/**
+ * Stretches where the chosen path still runs on the interstate for a long way, as
+ * (alternative, from, to) distances: places worth asking for a local backroad version.
+ */
+export function freewayStretches(br: Braid, path: BraidPath, minM = REFINE_MIN_M): { alt: number; d0: number; d1: number }[] {
+  const out: { alt: number; d0: number; d1: number }[] = [];
+  for (const p of path.pieces) {
+    const tr = br.alts[p.alt];
+    let start = -1;
+    for (let k = 0; k < tr.pts.length - 1; k++) {
+      const inside = tr.d[k + 1] > p.d0 && tr.d[k] < p.d1;
+      const fw = inside && tr.cls[k] === 'interstate';
+      if (fw && start < 0) start = Math.max(p.d0, tr.d[k]);
+      if (!fw && start >= 0) {
+        const end = Math.min(p.d1, tr.d[k]);
+        if (end - start >= minM) out.push({ alt: p.alt, d0: start, d1: end });
+        start = -1;
+      }
+    }
+    if (start >= 0 && Math.min(p.d1, tr.d[tr.d.length - 1]) - start >= minM) out.push({ alt: p.alt, d0: start, d1: Math.min(p.d1, tr.d[tr.d.length - 1]) });
+  }
+  return out;
 }
 
 export async function planTrip(trip: Trip, ctx: PlanCtx): Promise<TripPlan> {
@@ -144,6 +153,7 @@ export async function planTrip(trip: Trip, ctx: PlanCtx): Promise<TripPlan> {
   const notes: string[] = [];
   const stops = trip.stops;
   if (stops.length < 2) throw new Error('Add at least a start and a destination.');
+  const short = (st: Stop) => st.name.split(',')[0];
 
   // 1. Fastest route for every leg: the floor for any time budget.
   const legs: LegPlan[] = [];
@@ -151,57 +161,122 @@ export async function planTrip(trip: Trip, ctx: PlanCtx): Promise<TripPlan> {
     check(signal);
     const from = stops[k];
     const to = stops[k + 1];
-    say(`Fastest route: ${from.name.split(',')[0]} → ${to.name.split(',')[0]}`);
-    const fastest = modeByClass(await engine.route({ pts: [P(from), P(to)], highways: 1 }));
+    say(`Fastest route: ${short(from)} → ${short(to)}`);
+    const fastest = modeByClass(await routeLong(engine, P(from), P(to), 1));
     const key = legKey(from, to);
     const style = trip.legStyles[key] ?? 'smart';
-    legs.push({ key, from, to, style, fastest, track: fastest, highways: 1, historic: [], pois: [] });
+    legs.push({ key, from, to, style, fastest, track: fastest, highways: 1, historic: [], pois: [], alternatives: 1, junctions: 0 });
   }
   const fastestS = legs.reduce((a, l) => a + dur(l.fastest), 0);
   const budgetS = s.days > 0 ? s.days * s.hoursPerDay * 3600 : null;
   const tight = budgetS != null && fastestS > budgetS;
   if (tight) {
     warnings.push(
-      `Even the fastest route needs ${(fastestS / 3600).toFixed(1)} h of driving, more than ${s.days} days × ${s.hoursPerDay} h. ` +
+      `Even the fastest route needs ${(fastestS / 3600).toFixed(1)} h of driving, more than ${s.days} day${s.days === 1 ? '' : 's'} × ${s.hoursPerDay} h. ` +
         `Showing the fastest route: add a day or more hours per day for backroads.`,
     );
   }
 
-  // 2. One routing pass per leg with a graded freeway preference: the engine finds the best mix itself.
-  const wanted = Math.round((1 - Math.max(0, Math.min(100, s.avoidPct + v.avoidBias)) / 100) * 100) / 100;
-  const tried = new Map<string, Track>();
-  const routeLeg = async (leg: LegPlan, h: number) => {
-    if (h >= 1) return leg.fastest;
-    const ck = `${leg.key}@${h}`;
-    if (!tried.has(ck)) {
-      check(signal);
-      tried.set(ck, modeByClass(await engine.route({ pts: [P(leg.from), P(leg.to)], highways: h })));
+  // 2. A braid of real alternatives per leg: the fastest route plus freeway-avoiding versions.
+  //    Where they share road the car can switch, so the planner can mix them stretch by stretch.
+  const wantedPct = Math.max(0, Math.min(100, s.avoidPct + v.avoidBias));
+  const wanted = lambdaForPct(wantedPct);
+  const braids = new Map<string, Braid>();
+  const levelOf = new Map<Track, number>();
+  let refineLeft = MAX_REFINE_REQUESTS;
+  if (!tight) {
+    for (const leg of legs) {
+      if (leg.style === 'interstate') continue;
+      const levels = leg.style === 'backroads' ? [0] : wanted > 0 ? engine.avoidLevels : [];
+      if (!levels.length) continue;
+      const alts: Track[] = leg.style === 'backroads' ? [] : [leg.fastest];
+      levelOf.set(leg.fastest, 1);
+      for (const h of levels) {
+        check(signal);
+        say(`Backroad options: ${short(leg.from)} → ${short(leg.to)} (${alts.length + 1}/${levels.length + (leg.style === 'backroads' ? 0 : 1)})`);
+        try {
+          const tr = modeByClass(await routeLong(engine, P(leg.from), P(leg.to), h));
+          levelOf.set(tr, h);
+          alts.push(tr);
+        } catch (e) {
+          if ((e as Error).name === 'AbortError') throw e;
+          notes.push(`A backroad option for ${short(leg.from)} → ${short(leg.to)} failed: ${(e as Error).message}`);
+        }
+      }
+      if (!alts.length) continue;
+      let br = new Braid(alts);
+      // 3. Refine: where the preferred mix still sits on a long freeway stretch, ask for a local
+      //    backroad version of just that stretch. It joins the braid only where it meets real road.
+      if (leg.style === 'smart' || leg.style.startsWith('historic:')) {
+        const stretches = freewayStretches(br, br.solve(Math.max(wanted, 0.25)));
+        const extra: { tr: Track; alt: number; d0: number; d1: number }[] = [];
+        const low = Math.min(...engine.avoidLevels);
+        for (const st of stretches) {
+          const n = Math.max(1, Math.round((st.d1 - st.d0) / REFINE_CHUNK_M));
+          for (let c = 0; c < n && refineLeft > 0; c++) {
+            const d0 = st.d0 + ((st.d1 - st.d0) * c) / n;
+            const d1 = st.d0 + ((st.d1 - st.d0) * (c + 1)) / n;
+            const base = br.alts[st.alt];
+            const a = sliceByDist(base, d0, d0 + 1).pts[0];
+            const b = sliceByDist(base, d1 - 1, d1).pts.at(-1)!;
+            check(signal);
+            say(`Looking for backroads beside the freeway near ${leg.fastest.lbl[Math.min(leg.fastest.lbl.length - 1, indexAtDist(leg.fastest, d0))] || 'the interstate'}`);
+            refineLeft--;
+            try {
+              const tr = modeByClass(await engine.route({ pts: [a, b], highways: low }));
+              levelOf.set(tr, low);
+              extra.push({ tr, alt: st.alt, d0, d1 });
+            } catch (e) {
+              if ((e as Error).name === 'AbortError') throw e;
+            }
+          }
+        }
+        if (extra.length) br = new Braid(alts, extra.map((x) => ({ tr: x.tr, on: x.alt, d0: x.d0, d1: x.d1 })));
+      }
+      braids.set(leg.key, br);
+      leg.alternatives = br.alts.length;
+      leg.junctions = br.junctions;
     }
-    return tried.get(ck)!;
-  };
-  const evaluate = async (h: number) => {
-    say(`Routing with freeway avoidance at ${Math.round((1 - h) * 100)}%`);
-    let total = 0;
-    for (const leg of legs) total += dur(await routeLeg(leg, legHighways(leg.style, h)));
-    return total;
-  };
+  }
 
-  let tripH = wanted;
-  let explored: Explored[] = [];
-  if (tight) tripH = 1;
-  else if (budgetS != null) {
-    // 3. Fit the time budget with a single trip-wide preference. One value everywhere spends the
-    // spare hours where they buy the most backroad, so the engine decides which legs keep the freeway.
-    const r = await fitBudget(evaluate, wanted, budgetS);
-    tripH = r.highways;
-    explored = r.explored;
-    if (tripH > wanted) {
-      notes.push(`Freeway avoidance eased from ${Math.round((1 - wanted) * 100)}% to ${Math.round((1 - tripH) * 100)}% to fit ${s.days} days × ${s.hoursPerDay} h.`);
+  // 4. Pick the path through each braid. With a day budget, ease the tolerance (λ) just enough
+  //    to fit: a pure local calculation, no further requests.
+  const legTime = (leg: LegPlan, l: number) => {
+    const br = braids.get(leg.key);
+    return br ? br.solve(l).timeS : dur(leg.fastest);
+  };
+  const total = (l: number) => legs.reduce((a, leg) => a + legTime(leg, l), 0);
+  let lambda = tight ? 0 : wanted;
+  const explored: Explored[] = [];
+  if (!tight && budgetS != null && braids.size) {
+    lambda = fitLambda(total, wanted, budgetS);
+    if (lambda < wanted) {
+      notes.push(`Backroad tolerance eased from +${Math.round(wanted * 100)}% to +${Math.round(lambda * 100)}% so the drive fits ${s.days} day${s.days === 1 ? '' : 's'} × ${s.hoursPerDay} h.`);
+    }
+  }
+  if (braids.size) {
+    const pts = [...new Set([0, 0.15, 0.3, 0.5, 0.8, 1.5, 4, wanted, lambda].map((x) => Math.round(x * 100) / 100))].sort((a, b) => a - b);
+    for (const l of pts) {
+      let t = 0;
+      let fw = 0;
+      for (const leg of legs) {
+        const br = braids.get(leg.key);
+        const p = br?.solve(l);
+        t += p ? p.timeS : dur(leg.fastest);
+        fw += p ? p.interS : freewayShare(leg.fastest) * dur(leg.fastest);
+      }
+      if (!explored.some((e) => Math.abs(e.driveS - t) < 60)) {
+        explored.push({ tolerance: l, driveS: t, freewayS: fw, fits: budgetS == null || t <= budgetS, used: Math.abs(l - lambda) < 0.005 });
+      } else if (Math.abs(l - lambda) < 0.005) explored.find((e) => Math.abs(e.driveS - t) < 60)!.used = true;
     }
   }
   for (const leg of legs) {
-    leg.highways = tight ? 1 : legHighways(leg.style, tripH);
-    leg.track = await routeLeg(leg, leg.highways);
+    const br = braids.get(leg.key);
+    if (!br) continue;
+    const path = br.solve(lambda);
+    leg.track = modeByClass(br.build(path));
+    // Freeway preference for short side trips on this leg: the most avoiding level it actually uses.
+    leg.highways = Math.min(...path.pieces.map((p) => levelOf.get(br.alts[p.alt]) ?? 1));
   }
 
   const driveTotal = () => legs.reduce((a, l) => a + dur(l.track), 0);
@@ -209,7 +284,7 @@ export async function planTrip(trip: Trip, ctx: PlanCtx): Promise<TripPlan> {
   const slack = () => (budgetS == null ? 0 : budgetS - driveTotal() - dwellTotal());
   const maxDetourM = s.maxDetourMi * 1609.344;
 
-  // 4. Historic routes: forced ones (leg style or must-drive list), then auto-fill with spare time.
+  // 5. Historic routes: forced ones (leg style or must-drive list), then auto-fill with spare time.
   if (!tight) {
     for (const leg of legs) {
       const forced = new Set<string>(s.mustRoutes);
@@ -263,16 +338,25 @@ export async function planTrip(trip: Trip, ctx: PlanCtx): Promise<TripPlan> {
     }
   }
 
-  // 5. Interesting stops along the way, and auto-suggested detours to the best of them.
+  // 6. Interesting stops along the way, and auto-suggested detours to the best of them.
   let pois: Poi[] = [];
+  let sightsNote = '';
   const all = concatTracks(...legs.map((l) => l.track));
   if (s.interests.some((i) => i !== 'food')) {
     check(signal);
     say('Looking for sights along the route');
     try {
-      pois = await fetchPois(all, s.interests, Math.min(maxDetourM, 30_000));
-    } catch {
-      warnings.push('Sights lookup (OpenStreetMap Overpass) is busy right now; try planning again in a minute.');
+      const r = await fetchPois(all, s.interests, Math.min(maxDetourM, 20_000), (d, n) => say(`Looking for sights along the route (${d}/${n})`));
+      pois = r.pois;
+      sightsNote = r.failed === r.chunks
+        ? 'The sights servers (OpenStreetMap Overpass and Wikipedia) did not answer. Plan again in a minute to retry.'
+        : r.failed
+          ? `Sights could not be loaded for ${r.failed} of ${r.chunks} stretches of the route (servers busy). Plan again to retry those.`
+          : r.source !== 'osm' ? 'OpenStreetMap was busy, so some sights come from Wikipedia instead.' : '';
+      if (r.failed) warnings.push(sightsNote);
+    } catch (e) {
+      sightsNote = `Sights lookup failed: ${(e as Error).message}`;
+      warnings.push(sightsNote);
     }
   }
   if (!tight && s.autoFill && budgetS != null && pois.length) {
@@ -326,11 +410,12 @@ export async function planTrip(trip: Trip, ctx: PlanCtx): Promise<TripPlan> {
     driveS: driveTotal(),
     dwellS: dwellTotal(),
     budgetS,
-    highways: tight ? 1 : tripH,
-    wantedHighways: wanted,
+    tolerance: lambda,
+    wantedTolerance: wanted,
     explored,
     warnings,
     notes,
     pois,
+    sightsNote,
   };
 }

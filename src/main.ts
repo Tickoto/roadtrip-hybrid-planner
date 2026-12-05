@@ -14,6 +14,7 @@ import { planTrip, type TripPlan } from './routing/planner';
 import { enrichItinerary, makeItinerary, dayTrack, type Itinerary } from './routing/itinerary';
 import { HISTORIC_ROUTES } from './routing/historic';
 import { freewayShare, topShields } from './routing/classify';
+import { lambdaForPct } from './routing/braid';
 import type { Poi } from './routing/pois';
 import { dist, dur, mixByClass } from './geo';
 import { VEHICLES, vehicleById } from './vehicles';
@@ -248,7 +249,11 @@ const slider = (id: string, label: string, val: string, min: number, max: number
   <div class="slider"><label class="lbl" for="${id}"><span>${label}</span><span class="val" id="${id}-v">${val}</span></label>
   <input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${v}"><div class="ends"><span>${lo}</span><span>${hi}</span></div></div>`;
 
-const tolText = (v: number) => (v === 0 ? 'Off: fastest route' : v >= 100 ? 'Maximum' : `${v}%`);
+const tolText = (v: number) => {
+  if (v === 0) return 'Off: fastest route';
+  const l = lambdaForPct(v);
+  return l >= 10 ? 'Maximum: backroads at almost any cost' : `${v}%: backroads if ≤ +${Math.round(l * 100)}% time`;
+};
 
 function tripView(): string {
   const s = trip.settings;
@@ -281,7 +286,7 @@ function tripView(): string {
 
   <h2>Road character</h2>
   ${slider('tol', 'Avoid freeways', tolText(s.avoidPct), 0, 100, 5, s.avoidPct, 'Fastest', 'Avoid hard')}
-  <p class="hint">The whole leg is routed in one search with freeways made more "expensive", so the router itself keeps the interstate only where leaving it would cost a lot. With days set, this is eased automatically if needed to fit.</p>
+  <p class="hint">Each leg is routed several ways, from fastest to no freeways at all. Wherever those routes share road the planner can switch between them, so every stretch is decided on its own: a backroad is used when it costs at most the shown extra time over the freeway it replaces, and the interstate stays where leaving it would cost more. With days set, this is eased automatically if needed to fit.</p>
   ${slider('det', 'Max distance off route for detours', `${s.maxDetourMi} mi`, 5, 150, 5, s.maxDetourMi, '5 mi', '150 mi')}
   <h2>Must-drive historic routes</h2>
   <div class="chips">${HISTORIC_ROUTES.map((r) => `<button class="chip" data-route="${r.id}" aria-pressed="${s.mustRoutes.includes(r.id)}" title="${esc(r.blurb)}">${routeSign(r.shield)}${esc(r.name)}</button>`).join('')}</div>
@@ -344,9 +349,10 @@ function legsView(): string {
     ]
       .map(([v, l]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`)
       .join('');
+  const pct = (l: number) => (l >= 10 ? 'any' : `+${Math.round(l * 100)}%`);
   const ex = plan.explored.length
-    ? `<div class="card"><h3>Fitting your ${trip.settings.days} days</h3><p class="meta">The router tried these freeway-avoidance levels for the whole trip and kept the strongest that fits ${fmtDur(plan.budgetS ?? 0)} of driving:</p><ul class="list">${plan.explored
-        .map((e) => `<li><b class="dot c-${e.fits ? 'local' : 'us'}"></b><span>${Math.round((1 - e.highways) * 100)}% avoidance → ${fmtDur(e.driveS)}</span><span class="k">${e.fits ? (e.highways === plan!.highways ? 'used' : 'fits') : 'over budget'}</span></li>`)
+    ? `<div class="card"><h3>How the hybrid was chosen</h3><p class="meta">Each leg was routed several ways: fastest, freeway-avoiding, and local backroad options beside long freeway stretches (${plan.legs.reduce((a, l) => a + l.alternatives, 0)} routes in all). Where those routes share road they can be swapped, so a backroad stretch is used whenever it is at most <b>${pct(plan.tolerance)}</b> slower than the freeway it replaces${plan.budgetS != null ? `, within your ${fmtDur(plan.budgetS)} of driving` : ''}. Other tolerances:</p><ul class="list">${plan.explored
+        .map((e) => `<li><b class="dot c-${e.used ? 'interstate' : e.fits ? 'local' : 'us'}"></b><span>${pct(e.tolerance)} → ${fmtDur(e.driveS)}, ${Math.round((100 * e.freewayS) / Math.max(1, e.driveS))}% freeway</span><span class="k">${e.used ? 'used' : plan!.budgetS == null ? '' : e.fits ? 'fits' : 'over budget'}</span></li>`)
         .join('')}</ul></div>`
     : '';
   return ex + plan.legs
@@ -361,7 +367,7 @@ function legsView(): string {
         ${mixBar(t)}
         ${leg.historic.map((h) => `<p class="note">${routeSign(HISTORIC_ROUTES.find((r) => r.id === h.id)?.shield ?? '')} <b>${esc(h.name)}</b> via ${esc(h.towns.length > 6 ? `${h.towns.slice(0, 3).join(', ')} … ${h.towns.slice(-2).join(', ')} (${h.towns.length} towns)` : h.towns.join(', '))}: ${h.addedS >= 0 ? '+' : ''}${fmtDur(Math.abs(h.addedS))}${h.auto ? ' (added to use spare time)' : ''}</p>`).join('')}
         ${leg.pois.length ? `<p class="note">Sight detours: ${leg.pois.map((p) => `<b>${esc(p.poi.name)}</b>`).join(', ')}</p>` : ''}
-        <p class="meta">Freeway avoidance <b>${Math.round((1 - leg.highways) * 100)}%</b> · freeway share <b>${fw(leg.track)}%</b> (fastest route: ${fw(leg.fastest)}%)</p>
+        <p class="meta">Freeway share <b>${fw(leg.track)}%</b> (fastest route: ${fw(leg.fastest)}%)${leg.alternatives > 1 ? ` · mixed from ${leg.alternatives} routes meeting at ${leg.junctions} points` : ''}</p>
         <div class="row"><button class="btn" data-compare="${n}">Compare with fastest route</button></div>
       </div>`;
     })
@@ -394,7 +400,7 @@ function daysView(): string {
 
 function sightsView(): string {
   if (!plan) return noPlan('Plan the trip to find sights along the way.');
-  if (!plan.pois.length) return noPlan('No sights found near this route. Turn on more interests on the Trip tab, or widen the detour distance.');
+  if (!plan.pois.length) return noPlan(plan.sightsNote || 'No sights found near this route. Turn on more interests on the Trip tab, or widen the detour distance.');
   const sugg = new Set(plan.legs.flatMap((l) => l.pois.map((p) => p.poi.id)));
   const cats = ['all', ...new Set(plan.pois.map((p) => p.cat))];
   const list = plan.pois.filter((p) => sightFilter === 'all' || p.cat === sightFilter).sort((a, b) => Number(sugg.has(b.id)) - Number(sugg.has(a.id)) || b.score - a.score);

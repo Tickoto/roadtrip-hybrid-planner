@@ -80,6 +80,7 @@ export class GraphHopperEngine implements Engine {
   label = 'GraphHopper';
   maxLocations = 5;
   supportsCorridors = true;
+  avoidLevels = [0.6, 0.35, 0.1];
   private throttle = new Throttle(300);
   private curvyOk = true;
 

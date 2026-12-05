@@ -15,12 +15,14 @@ export interface Engine {
   label: string;
   maxLocations: number;
   supportsCorridors: boolean;
+  /** Freeway preferences (below 1) that give usefully different freeway-avoiding routes on this engine. */
+  avoidLevels: number[];
   route(req: RouteReq): Promise<Track>;
   optimizeOrder?(pts: LatLng[]): Promise<number[]>;
 }
 
 export class RouteError extends Error {
-  constructor(message: string, public status = 0) {
+  constructor(message: string, public status = 0, public code: '' | 'too-long' = '') {
     super(message);
   }
 }

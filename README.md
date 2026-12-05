@@ -2,8 +2,8 @@
 
 Plan US road trips that mix interstates, old US highways and backroads, and fit the days you have.
 
-- **Smart avoid-freeways, in one search.** Each leg is routed once with freeways made more "expensive" (the *Avoid freeways* slider), so the routing engine itself keeps the interstate only where leaving it would cost a lot. There's no stitching of separate pieces.
-- **Time budget.** Set days × driving hours per day. The fastest route is the minimum. If the plan runs over, a few avoidance levels are tried for the whole trip (a bisection search) and the strongest one that fits is kept. Using one level everywhere spends the extra time where it buys the most backroad. Spare time then goes to historic routes near your trip, then to the best-rated sights.
+- **Smart avoid-freeways, stretch by stretch.** A routing engine's "avoid highways" setting is close to all-or-nothing (Valhalla keeps the whole route on the interstate down to `use_highways` ≈ 0.38 and drops it entirely below ≈ 0.23). So each leg is routed several ways: fastest, three freeway-avoiding levels, and local backroad versions of any long freeway stretch that remains. Wherever these real routes run along the same road they "meet", and the planner can switch between them there. It then picks the cheapest path through that braid, counting each interstate second as (1 + tolerance) seconds. A backroad stretch is used whenever it is at most the tolerance slower than the freeway stretch it replaces (the *Avoid freeways* slider: 60% → up to +60% time), and the interstate stays where leaving it would cost more. Every piece is a real routed road, so nothing is forced through arbitrary waypoints.
+- **Time budget.** Set days × driving hours per day. The fastest route is the minimum. If the plan runs over, the tolerance is eased (a bisection on the braid, done locally with no extra requests) until it fits, and the Legs tab shows the other tolerances with their time and freeway share. Spare time then goes to historic routes near your trip, then to the best-rated sights.
 - **Historic route library.** Route 66, Lincoln Highway, US 50, Great River Road, Pacific Coast Highway, Skyline Drive & Blue Ridge Parkway, Natchez Trace, Overseas Highway and US 89. Mark any as *must-drive*, or set one as a leg's road style.
 - **Per-leg road styles.** Smart, Interstate, Backroads, or a specific historic route.
 - **Sights along the way** from OpenStreetMap (historic sites, museums, national parks, waterfalls, viewpoints, roadside attractions, classic diners) with Wikipedia summaries.
@@ -55,11 +55,12 @@ Pushing to `main` deploys to GitHub Pages via `.github/workflows/deploy.yml`. In
 
 | Path | What |
 | --- | --- |
-| `src/routing/planner.ts` | Whole-trip pipeline: fastest → graded-preference legs → budget search → historic routes → sight detours |
+| `src/routing/planner.ts` | Whole-trip pipeline: fastest → alternatives per leg → braid + local refinement → budget fit → historic routes → sight detours |
+| `src/routing/braid.ts` | Where alternative routes share road, the junction graph, and the tolerance-weighted shortest path |
 | `src/api/valhalla.ts`, `src/api/graphhopper.ts` | Routing engines behind one interface (`src/api/engine.ts`) |
 | `src/api/geocode.ts` | Place search (Stadia or Photon) and a fallback stop-order optimiser |
 | `src/routing/historic.ts` | Curated historic routes and corridor matching |
-| `src/routing/pois.ts` | Overpass sights query and scoring |
+| `src/routing/pois.ts` | Sights along the route: Overpass queried in ~220 km pieces across several mirrors, with Wikipedia geosearch as a fallback |
 | `src/routing/itinerary.ts` | Day splitting, overnight towns, lodging, food, charging |
 | `src/routing/classify.ts` | Road classes and highway shields from route step names |
 | `src/main.ts`, `src/ui/*` | UI |

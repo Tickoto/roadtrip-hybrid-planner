@@ -99,10 +99,11 @@ export async function enrichItinerary(it: Itinerary, s: Settings): Promise<Itine
   const names: string[] = [];
   const newBreaks: number[] = [];
   if (breaks.length) {
-    const q = `[out:json][timeout:60];(${breaks
+    const q = `[out:json][timeout:25];(${breaks
       .map((b) => `node["place"~"^(city|town)$"]["name"](around:40000,${track.pts[b][0].toFixed(4)},${track.pts[b][1].toFixed(4)});`)
       .join('')});out tags 400;`;
-    const towns = (await overpass(q)).map((e) => ({ name: e.tags!.name, p: elPos(e)! }));
+    // If the town lookup fails the plan still works: overnights keep their time-based spots.
+    const towns = (await overpass(q, 30_000).catch(() => [])).filter((e) => e.tags?.name && elPos(e)).map((e) => ({ name: e.tags!.name, p: elPos(e)! }));
     breaks.forEach((b, k) => {
       const lo = k === 0 ? 0 : newBreaks[k - 1] + 1;
       let best: { name: string; idx: number; score: number } | null = null;
@@ -145,7 +146,7 @@ export async function enrichItinerary(it: Itinerary, s: Settings): Promise<Itine
   }
   for (const c of chargePts) parts.push(`node["amenity"="charging_station"](around:20000,${c.p[0].toFixed(4)},${c.p[1].toFixed(4)});`);
   if (parts.length) {
-    const els = await overpass(`[out:json][timeout:60];(${parts.join('')});out center tags 800;`);
+    const els = await overpass(`[out:json][timeout:25];(${parts.join('')});out center tags 800;`, 30_000).catch(() => []);
     const places = els
       .map((e) => ({ e, p: elPos(e) }))
       .filter((x): x is { e: (typeof els)[number]; p: LatLng } => !!x.p);
