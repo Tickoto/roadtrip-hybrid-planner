@@ -64,4 +64,4 @@ Pushing to `main` deploys to GitHub Pages via `.github/workflows/deploy.yml`. In
 | `src/routing/classify.ts` | Road classes and highway shields from route step names |
 | `src/main.ts`, `src/ui/*` | UI |
 
-Data © OpenStreetMap contributors · tiles © CARTO · routing by Stadia Maps (Valhalla) or GraphHopper.
+Data © OpenStreetMap contributors · tiles © Stadia Maps, Stamen & OpenStreetMap · routing by Stadia Maps (Valhalla) or GraphHopper.

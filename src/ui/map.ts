@@ -25,20 +25,41 @@ export class MapView {
   private hi = L.layerGroup();
   private tiles: L.TileLayer;
 
-  constructor(el: HTMLElement) {
+  private dark = matchMedia('(prefers-color-scheme: dark)');
+  private stadiaKey = '';
+
+  constructor(el: HTMLElement, stadiaKey = '') {
+    this.stadiaKey = stadiaKey;
     this.map = L.map(el, { zoomControl: true, preferCanvas: true }).setView([39.5, -98.35], 4);
-    const dark = matchMedia('(prefers-color-scheme: dark)');
-    this.tiles = L.tileLayer(this.tileUrl(dark.matches), {
-      maxZoom: 19,
-      subdomains: 'abcd',
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a> · Routing <a href="https://stadiamaps.com/">Stadia Maps</a> / <a href="https://www.graphhopper.com/">GraphHopper</a>',
-    }).addTo(this.map);
-    dark.addEventListener('change', (e) => this.tiles.setUrl(this.tileUrl(e.matches)));
+    this.map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
+    this.tiles = this.makeTiles().addTo(this.map);
+    this.dark.addEventListener('change', () => this.resetTiles());
     for (const g of [this.route, this.poiLayer, this.marks, this.hi]) g.addTo(this.map);
   }
 
-  private tileUrl(dark: boolean) {
-    return `https://{s}.basemaps.cartocdn.com/rastertiles/${dark ? 'dark_all' : 'voyager'}/{z}/{x}/{y}{r}.png`;
+  /** Stadia tiles when we have a key (road-atlas style by day, dark at night), else OpenStreetMap's own. */
+  private makeTiles(): L.TileLayer {
+    const osm = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+    if (this.stadiaKey) {
+      const style = this.dark.matches ? 'alidade_smooth_dark' : 'stamen_terrain';
+      return L.tileLayer(`https://tiles.stadiamaps.com/tiles/${style}/{z}/{x}/{y}{r}.png?api_key=${encodeURIComponent(this.stadiaKey)}`, {
+        maxZoom: 18,
+        attribution: `&copy; <a href="https://stadiamaps.com/">Stadia</a>${style.startsWith('stamen') ? ' &copy; <a href="https://stamen.com/">Stamen</a>' : ''} &copy; <a href="https://openmaptiles.org/">OMT</a> ${osm}`,
+      });
+    }
+    return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: osm });
+  }
+
+  setStadiaKey(key: string) {
+    if (key === this.stadiaKey) return;
+    this.stadiaKey = key;
+    this.resetTiles();
+  }
+
+  private resetTiles() {
+    this.tiles.remove();
+    this.tiles = this.makeTiles().addTo(this.map);
+    this.tiles.bringToBack();
   }
 
   drawStops(stops: Stop[], onRemove?: (id: string) => void) {

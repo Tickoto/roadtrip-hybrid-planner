@@ -164,7 +164,7 @@ details > summary { cursor: pointer; font-size: 14px; font-weight: 700; margin-t
 .night { background: #111; color: #fff; font: 800 11px/20px Overpass, sans-serif; text-align: center; border-radius: 10px; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
 
 /* Onboarding */
-.onboard { position: absolute; inset: 0; z-index: 900; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(2px); }
+.onboard { position: absolute; inset: 0; z-index: 1100; overflow-y: auto; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(2px); }
 .onboard .box { width: min(520px, 100%); background: var(--card); border-radius: 14px; border: 1px solid var(--line); padding: 22px; box-shadow: 0 20px 50px rgba(0,0,0,.25); }
 .onboard h2 { font-size: 26px; color: var(--ink); margin: 0 0 6px; line-height: 1.1; font-weight: 900; }
 .onboard ol { padding-left: 20px; margin: 12px 0; display: grid; gap: 6px; }
@@ -174,7 +174,11 @@ details > summary { cursor: pointer; font-size: 14px; font-weight: 700; margin-t
 @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
 .sortable-ghost { opacity: .4; }
 
+.leaflet-control-attribution { font-size: 11px; }
 @media (max-width: 860px) {
+  .leaflet-control-attribution { font-size: 10px; max-width: 70vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .leaflet-control-attribution:hover, .leaflet-control-attribution:focus-within { white-space: normal; }
+  .onboard { position: fixed; z-index: 2000; place-items: start center; padding: 76px 12px 24px; background: color-mix(in srgb, var(--bg) 85%, transparent); }
   body { overflow: auto; }
   .app { display: flex; flex-direction: column-reverse; height: auto; }
   .mapwrap { height: 52vh; min-height: 320px; }

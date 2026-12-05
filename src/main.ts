@@ -58,7 +58,7 @@ const graphhopper = new GraphHopperEngine(
 );
 const engine = (): Engine => (cfg.engine === 'graphhopper' ? graphhopper : valhalla);
 
-const mapView = new MapView($('#map'));
+const mapView = new MapView($('#map'), cfg.stadiaKey);
 mapView.map.on('click', async (e) => {
   if (!pickOnMap) return;
   const p: LatLng = [e.latlng.lat, e.latlng.lng];
@@ -183,13 +183,14 @@ function drawPlan() {
 
 // ---------- rendering ----------
 function render() {
+  mapView.setStadiaKey(cfg.stadiaKey);
   document.querySelectorAll<HTMLButtonElement>('.tabs button').forEach((b) => {
     b.setAttribute('aria-selected', String(b.dataset.tab === tab));
     const n = b.dataset.tab === 'sights' && plan ? plan.pois.length : b.dataset.tab === 'days' && itin ? itin.days.length : 0;
     b.innerHTML = `${b.dataset.tab![0].toUpperCase()}${b.dataset.tab!.slice(1)}${n ? `<span class="count">${n}</span>` : ''}`;
   });
   const kb = $('#keyBadge');
-  kb.textContent = ready() ? (innerWidth < 420 ? 'Routing ✓' : cfg.engine === 'valhalla' ? 'Valhalla ✓' : 'GraphHopper ✓') : 'Set up routing';
+  kb.textContent = ready() ? (innerWidth < 480 ? 'Routing ✓' : cfg.engine === 'valhalla' ? 'Valhalla ✓' : 'GraphHopper ✓') : innerWidth < 480 ? 'Set up' : 'Set up routing';
   kb.classList.toggle('warn', !ready());
   const view = $('#view');
   view.innerHTML = { trip: tripView, legs: legsView, days: daysView, sights: sightsView, export: exportView, settings: settingsView }[tab]();
@@ -406,7 +407,7 @@ function settingsView(): string {
     <li>4. Spare time goes to historic routes near the trip (Route 66, Lincoln Highway…), then to the best-rated sights.</li>
     <li>5. Days are split evenly by driving time and snapped to real towns, with lodging and food nearby.</li>
   </ul>
-  <h2>Data</h2><p class="hint">Map data © OpenStreetMap contributors. Tiles © CARTO. Routing by Valhalla via Stadia Maps, or GraphHopper. Place search by Stadia Maps or Photon. Sights via the Overpass API and Wikipedia.</p>`;
+  <h2>Data</h2><p class="hint">Map data © OpenStreetMap contributors. Map tiles by Stadia Maps &amp; Stamen, or OpenStreetMap. Routing by Valhalla via Stadia Maps, or GraphHopper. Place search by Stadia Maps or Photon. Sights via the Overpass API and Wikipedia.</p>`;
 }
 
 const ghSettings = () => `<h2>GraphHopper server</h2>
