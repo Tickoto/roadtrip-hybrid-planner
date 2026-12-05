@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Plan US road trips that mix interstates, old highways and backroads, and fit your days.">
+<title>Hybrid Road Trip Planner</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Cpath d='M3 2h20c1 3 0 5 1 8 1 6-4 12-11 14C6 22 1 16 2 10c1-3 0-5 1-8z' fill='%23fff' stroke='%23111' stroke-width='1.6'/%3E%3Ctext x='13' y='17' font-size='10' text-anchor='middle' font-family='sans-serif' font-weight='800'%3E66%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800;900&display=swap" rel="stylesheet">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 26 26" class="brandmark" aria-hidden="true"><path d="M3 2h20c1 3 0 5 1 8 1 6-4 12-11 14C6 22 1 16 2 10c1-3 0-5 1-8z" fill="#fff" stroke="#111" stroke-width="1.6"/><text x="13" y="17" font-size="10" text-anchor="middle" font-weight="900" fill="#111">66</text></svg>
+    <div><h1>Hybrid Road Trip Planner</h1><p>Interstates when they matter, old highways when they don't</p></div>
+  </div>
+  <div class="topbtns">
+    <button id="undo" class="ghost" disabled title="Undo last change">Undo</button>
+    <button id="keyBadge" class="ghost"></button>
+  </div>
+</header>
+<main class="app">
+  <aside class="panel">
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="trip" aria-selected="true">Trip</button>
+      <button role="tab" data-tab="legs">Legs</button>
+      <button role="tab" data-tab="days">Days</button>
+      <button role="tab" data-tab="sights">Sights</button>
+      <button role="tab" data-tab="export">Export</button>
+      <button role="tab" data-tab="settings">Settings</button>
+    </nav>
+    <div id="view" class="view"></div>
+  </aside>
+  <section class="mapwrap">
+    <div id="map"></div>
+    <div id="mapnote" class="mapnote" hidden></div>
+    <div class="legend" aria-label="Map legend">
+      <span><b class="dot c-interstate"></b>Interstate</span><span><b class="dot c-us"></b>US hwy</span><span><b class="dot c-state"></b>State</span><span><b class="dot c-historic"></b>Historic</span><span><b class="dot c-local"></b>Backroad</span>
+    </div>
+    <div id="onboard" class="onboard" hidden></div>
+  </section>
+</main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
